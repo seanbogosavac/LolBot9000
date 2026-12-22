@@ -1,5 +1,5 @@
 from .client import RiotClient
-from .types import PlayerStats, Participant, Match, OngoingMatch
+from .types import PlayerStats, RankEntry, Participant, Match, OngoingMatch
 from .exceptions import (
     RiotAPIError,
     NoOngoingMatch,
@@ -12,6 +12,7 @@ from .exceptions import (
 __all__ = [
     "RiotClient",
     "PlayerStats",
+    "RankEntry",
     "Participant",
     "Match",
     "OngoingMatch",
