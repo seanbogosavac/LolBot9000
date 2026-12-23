@@ -1,6 +1,12 @@
 import discord
 from lolbot import services
+from lolbot.api import RankEntry
 from lolbot.settings import QUEUE_NAMES
+
+RANKED_SOLO_QUEUE = 420
+TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND"]
+APEX_TIERS = ["MASTER", "GRANDMASTER", "CHALLENGER"]  # a single division, LP without a cap
+DIVISIONS = ["IV", "III", "II", "I"]
 
 
 def generate_kda_message(player_info, match_data) -> str:
@@ -102,12 +108,82 @@ def generate_group_message(player_infos, match_data) -> str:
     return "\n".join(lines)
 
 
-def generate_match_info_response(player_info, match_data) -> tuple[str, discord.Embed]:
-    return generate_kda_message(player_info, match_data), generate_group_match_embed([player_info], match_data)
+def _rank_lines(player_infos, match_data, rank_changes) -> str:
+    """Rank movements of the players of a ranked solo/duo game, one block per player."""
+    if not rank_changes or match_data["gameType"] != RANKED_SOLO_QUEUE:
+        return ""
+    lines = [
+        generate_rank_message(info, *rank_changes[info["puuid"]])
+        for info in player_infos
+        if info["puuid"] in rank_changes
+    ]
+    return "\n".join(line for line in lines if line)
 
 
-def generate_group_match_info_response(player_infos, match_data) -> tuple[str, discord.Embed]:
-    """A solo player keeps the detailed KDA message; several players share one summary."""
+def _with_rank(message: str, player_infos, match_data, rank_changes) -> str:
+    ranks = _rank_lines(player_infos, match_data, rank_changes)
+    return f"{message.rstrip()}\n{ranks}" if ranks else message
+
+
+def generate_match_info_response(player_info, match_data, rank_changes=None) -> tuple[str, discord.Embed]:
+    message = _with_rank(generate_kda_message(player_info, match_data), [player_info], match_data, rank_changes)
+    return message, generate_group_match_embed([player_info], match_data)
+
+
+def generate_group_match_info_response(player_infos, match_data, rank_changes=None) -> tuple[str, discord.Embed]:
+    """A solo player keeps the detailed KDA message; several players share one summary.
+
+    `rank_changes` maps a puuid to its (rank before, rank after) for ranked games.
+    """
     if len(player_infos) == 1:
-        return generate_match_info_response(player_infos[0], match_data)
-    return generate_group_message(player_infos, match_data), generate_group_match_embed(player_infos, match_data)
+        return generate_match_info_response(player_infos[0], match_data, rank_changes)
+    message = _with_rank(generate_group_message(player_infos, match_data), player_infos, match_data, rank_changes)
+    return message, generate_group_match_embed(player_infos, match_data)
+
+
+def _rank_label(entry: RankEntry) -> str:
+    if entry["tier"] in APEX_TIERS:
+        return entry["tier"]
+    return f"{entry['tier']} {entry['division']}"
+
+
+def _rank_index(entry: RankEntry) -> int:
+    """Position on the ladder, one step per division (apex tiers count as one step each)."""
+    if entry["tier"] in APEX_TIERS:
+        return len(TIERS) * 4 + APEX_TIERS.index(entry["tier"])
+    return TIERS.index(entry["tier"]) * 4 + DIVISIONS.index(entry["division"])
+
+
+def _lp_change(before: RankEntry, after: RankEntry) -> int | None:
+    """LP won (positive) or lost (negative); None when it cannot be told (e.g. Master -> Grandmaster)."""
+    if before["tier"] in APEX_TIERS or after["tier"] in APEX_TIERS:
+        return after["lp"] - before["lp"] if before["tier"] == after["tier"] else None
+    return (_rank_index(after) - _rank_index(before)) * 100 + after["lp"] - before["lp"]
+
+
+def generate_rank_message(player_info, before: RankEntry | None, after: RankEntry | None) -> str:
+    """Describe the LP and rank movement of a player after a ranked game ("" when nothing to say)."""
+    if after is None:
+        return ""
+    name = player_info["name"]
+    new_rank = f"**{_rank_label(after)} {after['lp']} LP**"
+    if before is None:
+        return f"🏅 {name} est maintenant classé {new_rank}"
+
+    change = _lp_change(before, after)
+    if change is None:
+        line = f"{name} : {_rank_label(before)} ➜ {new_rank}"
+    else:
+        icon = "📈" if change >= 0 else "📉"
+        line = f"{icon} {name} : **{change:+d} LP** ➜ {new_rank}"
+
+    old_index, new_index = _rank_index(before), _rank_index(after)
+    if new_index > old_index:
+        old_label, new_label = _rank_label(before), _rank_label(after)
+        if before["tier"] != after["tier"]:
+            line += f"\n🚨🔥🚨 **LE GRINDING EST RÉEL** {name} passe de **{old_label}** à **{new_label}** 🚨🔥🚨"
+        else:
+            line += f"\n🎉 **RANK UP !** {name} passe de **{old_label}** à **{new_label}** 🎉"
+    elif new_index < old_index:
+        line += f"\n💀 {name} descend de **{_rank_label(before)}** à **{_rank_label(after)}**..."
+    return line

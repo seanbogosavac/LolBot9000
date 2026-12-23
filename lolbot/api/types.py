@@ -1,12 +1,18 @@
 from typing import NotRequired, TypedDict
 
-__all__ = ["PlayerStats", "Participant", "Match", "OngoingMatch"]
+__all__ = ["PlayerStats", "RankEntry", "Participant", "Match", "OngoingMatch"]
 
 
 class PlayerStats(TypedDict):
     rank: str
     winrate: int
     streak: int  # positive = win streak length, negative = lose streak length
+
+
+class RankEntry(TypedDict):
+    tier: str  # "IRON" ... "CHALLENGER"
+    division: str  # "IV" ... "I" (Riot reports "I" for the apex tiers)
+    lp: int
 
 
 class Participant(TypedDict):

@@ -12,7 +12,7 @@ from lolbot.api.exceptions import (
     NotFoundError,
     RiotServerError,
 )
-from lolbot.api.types import PlayerStats, Participant, Match, OngoingMatch
+from lolbot.api.types import PlayerStats, RankEntry, Participant, Match, OngoingMatch
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +160,18 @@ class RiotClient:
             "winrate": round(wins / total * 100) if total else 0,
             "streak": streak,
         }
+
+    def get_ranked_entry(self, puuid: str) -> RankEntry | None:
+        """Return the current Solo/Duo tier, division and LP, or None while unranked."""
+        try:
+            data = self._request("GET", f"/lol/league/v4/entries/by-puuid/{puuid}")
+        except NotFoundError:
+            return None
+
+        entry = next((e for e in data or [] if e.get("queueType") == "RANKED_SOLO_5x5"), None)
+        if entry is None or not entry.get("tier"):
+            return None
+        return {"tier": entry["tier"], "division": entry.get("rank", "I"), "lp": entry.get("leaguePoints", 0)}
 
     def _compute_streak(self, puuid: str, count: int = 10) -> int:
         """Return the current win/lose streak from recent ranked matches.

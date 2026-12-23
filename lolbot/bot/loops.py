@@ -4,7 +4,7 @@ from discord.ext import tasks
 from discord import TextChannel
 
 from lolbot import services
-from lolbot.api import OngoingMatch, NoOngoingMatch, RiotAPIError
+from lolbot.api import Match, OngoingMatch, RankEntry, NoOngoingMatch, RiotAPIError
 from lolbot.settings import DISCORD_CHANNEL
 from lolbot.db import PlayerInfos
 
@@ -21,6 +21,10 @@ ongoing_matches: dict[str, int] = {}
 # Players whose game has ended, waiting for the other tracked players of the same game
 # (gameId → players) so that a single recap is posted per match.
 pending_recaps: dict[int, list[PlayerInfos]] = {}
+
+# Solo/Duo rank of each player of a ranked game, taken when it starts (None = unranked)
+# so that the recap can tell how many LP were won or lost.
+rank_snapshots: dict[str, RankEntry | None] = {}
 
 # Riot needs a moment to publish match data once a game ends.
 POST_MATCH_SETTLE_SECONDS = 60
@@ -43,6 +47,18 @@ GROUP_GAME_TYPE_MESSAGES = {
     900: lambda names, champs: f"{names} jouent au mode clash... (Qui fait ça?)",
     2400: lambda names, champs: f"{champs} partent en ARAM tout chaotique",
 }
+
+
+RANKED_QUEUE = 420
+
+
+async def _fetch_rank(player_info: PlayerInfos) -> tuple[bool, RankEntry | None]:
+    """Return (fetched, rank); a failed lookup must never get in the way of the announcements."""
+    try:
+        return True, await run_blocking(services.get_riot_client().get_ranked_entry, player_info["puuid"])
+    except Exception as e:
+        logger.warning("Could not fetch the rank of %s: %s", player_info["name"], e)
+        return False, None
 
 
 def _mention(player_info: PlayerInfos) -> str:
@@ -79,6 +95,22 @@ def generate_in_game_message(player_info: PlayerInfos, match_data: OngoingMatch)
 POLL_SECONDS = 10
 
 
+async def _rank_changes(players: list[PlayerInfos], match_data: Match) -> dict[str, tuple[RankEntry | None, RankEntry | None]]:
+    """Rank before/after a ranked game for every player whose starting rank was recorded."""
+    changes = {}
+    for player_info in players:
+        puuid = player_info["puuid"]
+        if puuid not in rank_snapshots:
+            continue
+        before = rank_snapshots.pop(puuid)
+        if match_data["gameType"] != RANKED_QUEUE:
+            continue
+        fetched, after = await _fetch_rank(player_info)
+        if fetched:
+            changes[puuid] = (before, after)
+    return changes
+
+
 @tasks.loop(seconds=POLL_SECONDS)
 async def check_players_in_game() -> None:
     """Check if players are currently in a game and notify the Discord channel."""
@@ -102,6 +134,7 @@ async def check_players_in_game() -> None:
     roster_puuids = {p["puuid"] for p in roster}
     for stale in [puuid for puuid in ongoing_matches if puuid not in roster_puuids]:
         ongoing_matches.pop(stale)
+        rank_snapshots.pop(stale, None)
 
     # Players who start the same game during this pass are announced together.
     new_games: dict[int, list[tuple[PlayerInfos, OngoingMatch]]] = {}
@@ -134,6 +167,11 @@ async def check_players_in_game() -> None:
     for game_id, entries in new_games.items():
         await channel.send(generate_group_in_game_message(entries))
         logger.info("Sent in-game notification for %s (gameId: %s)", ", ".join(p["name"] for p, _ in entries), game_id)
+        for player_info, match in entries:
+            if match["gameType"] == RANKED_QUEUE:
+                fetched, rank = await _fetch_rank(player_info)
+                if fetched:
+                    rank_snapshots[player_info["puuid"]] = rank
 
     # A match is recapped once none of the tracked players is still in it.
     still_running = set(ongoing_matches.values())
@@ -148,7 +186,8 @@ async def check_players_in_game() -> None:
         try:
             last_match_id = await run_blocking(services.get_riot_client().get_last_match_id, players[0]["puuid"])
             match_data = await run_blocking(services.get_riot_client().get_match_data, last_match_id)
-            message, embed = generate_group_match_info_response(players, match_data)
+            rank_changes = await _rank_changes(players, match_data)
+            message, embed = generate_group_match_info_response(players, match_data, rank_changes)
             await channel.send(content=message, embed=embed)
             logger.info("Sent post-match info for %s (lastMatchId: %s)", names, last_match_id)
         except Exception as e:

@@ -18,7 +18,7 @@ class FakeChannel:
 
 
 @pytest.fixture
-def channel(monkeypatch):
+def channel(monkeypatch, riot_client):
     """A fake Discord channel in front of the loop, with the settle wait removed.
 
     The wait is shortened through its constant rather than by patching
@@ -28,11 +28,14 @@ def channel(monkeypatch):
     monkeypatch.setattr(loops.bot, "get_channel", lambda _id: fake)
     monkeypatch.setattr(loops, "POST_MATCH_SETTLE_SECONDS", 0)
     monkeypatch.setattr(services, "get_champions", lambda: {157: "Yasuo", 412: "Leona"})
+    monkeypatch.setattr(riot_client, "get_ranked_entry", lambda puuid: None)
     loops.ongoing_matches.clear()
     loops.pending_recaps.clear()
+    loops.rank_snapshots.clear()
     yield fake
     loops.ongoing_matches.clear()
     loops.pending_recaps.clear()
+    loops.rank_snapshots.clear()
 
 
 def tick():
@@ -259,3 +262,93 @@ def test_the_loop_does_not_block_the_event_loop_while_riot_is_slow(seeded_roster
     ticks = run(scenario())
     # 2 players x 50ms of blocking = 100ms; a frozen loop would yield ~0
     assert len(ticks) > 5, f"event loop starved during Riot calls ({len(ticks)} ticks)"
+
+
+def _rank_sequence(monkeypatch, riot_client, *ranks):
+    """Serve the given ranks one after the other: before the game, then after it."""
+    queue = list(ranks)
+    monkeypatch.setattr(riot_client, "get_ranked_entry", lambda puuid: queue.pop(0))
+
+
+def _play_ranked_game(monkeypatch, riot_client, channel, match):
+    monkeypatch.setattr(riot_client, "get_current_match", lambda puuid: in_game(puuid) if puuid == PUUID_SEAN else (_ for _ in ()).throw(NoOngoingMatch("none")))
+    tick()
+    channel.sent.clear()
+    _end_game(monkeypatch, riot_client, match)
+    tick()
+    return channel.sent[0][0]
+
+
+def test_a_ranked_recap_shows_the_lp_won_and_the_new_rank(seeded_roster, channel, monkeypatch, riot_client):
+    _rank_sequence(
+        monkeypatch, riot_client,
+        {"tier": "GOLD", "division": "II", "lp": 45}, {"tier": "GOLD", "division": "II", "lp": 64},
+    )
+    content = _play_ranked_game(monkeypatch, riot_client, channel, _shared_match())
+    assert "+19 LP" in content and "GOLD II 64 LP" in content
+    assert "RANK UP" not in content and "GRINDING EST RÉEL" not in content
+    assert loops.rank_snapshots == {}
+
+
+def test_a_ranked_recap_shows_the_lp_lost(seeded_roster, channel, monkeypatch, riot_client):
+    _rank_sequence(
+        monkeypatch, riot_client,
+        {"tier": "GOLD", "division": "II", "lp": 45}, {"tier": "GOLD", "division": "II", "lp": 27},
+    )
+    content = _play_ranked_game(monkeypatch, riot_client, channel, _shared_match(sean_wins=False))
+    assert "-18 LP" in content and "GOLD II 27 LP" in content
+
+
+def test_a_division_promotion_gets_a_rank_up_message(seeded_roster, channel, monkeypatch, riot_client):
+    _rank_sequence(
+        monkeypatch, riot_client,
+        {"tier": "IRON", "division": "IV", "lp": 90}, {"tier": "IRON", "division": "III", "lp": 8},
+    )
+    content = _play_ranked_game(monkeypatch, riot_client, channel, _shared_match())
+    assert "+18 LP" in content and "RANK UP" in content
+    assert "IRON IV" in content and "IRON III" in content and "GRINDING EST RÉEL" not in content
+
+
+def test_a_tier_promotion_gets_the_big_message(seeded_roster, channel, monkeypatch, riot_client):
+    _rank_sequence(
+        monkeypatch, riot_client,
+        {"tier": "PLATINUM", "division": "I", "lp": 95}, {"tier": "EMERALD", "division": "IV", "lp": 10},
+    )
+    content = _play_ranked_game(monkeypatch, riot_client, channel, _shared_match())
+    assert "+15 LP" in content and "GRINDING EST RÉEL" in content and "RANK UP" not in content
+    assert "PLATINUM I" in content and "EMERALD IV" in content
+
+
+def test_a_normal_game_recap_has_no_rank_line(seeded_roster, channel, monkeypatch, riot_client):
+    _rank_sequence(monkeypatch, riot_client, {"tier": "GOLD", "division": "II", "lp": 45})
+    match = {**_shared_match(), "gameType": 400}
+    monkeypatch.setattr(riot_client, "get_current_match", lambda puuid: {**in_game(puuid), "gameType": 400} if puuid == PUUID_SEAN else (_ for _ in ()).throw(NoOngoingMatch("none")))
+    tick()
+    channel.sent.clear()
+    _end_game(monkeypatch, riot_client, match)
+    tick()
+    assert "LP" not in channel.sent[0][0]
+
+
+def test_the_recap_is_still_posted_when_the_rank_lookup_fails(seeded_roster, channel, monkeypatch, riot_client):
+    def boom(puuid):
+        raise RiotAPIError("down")
+
+    monkeypatch.setattr(riot_client, "get_ranked_entry", boom)
+    content = _play_ranked_game(monkeypatch, riot_client, channel, _shared_match())
+    assert "Sean a retourné" in content and "LP" not in content
+
+
+def test_a_ranked_group_recap_lists_each_player_rank(seeded_roster, channel, monkeypatch, riot_client):
+    ranks = {
+        PUUID_SEAN: [{"tier": "GOLD", "division": "II", "lp": 45}, {"tier": "GOLD", "division": "II", "lp": 64}],
+        PUUID_MAXIME: [{"tier": "SILVER", "division": "I", "lp": 50}, {"tier": "SILVER", "division": "I", "lp": 31}],
+    }
+    monkeypatch.setattr(riot_client, "get_ranked_entry", lambda puuid: ranks[puuid].pop(0))
+    monkeypatch.setattr(riot_client, "get_current_match", lambda puuid: in_game(puuid))
+    tick()
+    channel.sent.clear()
+    _end_game(monkeypatch, riot_client, _shared_match(sean_wins=True, maxime_wins=False))
+    tick()
+    content = channel.sent[0][0]
+    assert "Sean : **+19 LP**" in content and "Maxime : **-19 LP**" in content
