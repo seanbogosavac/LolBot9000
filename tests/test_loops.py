@@ -286,7 +286,7 @@ def test_a_ranked_recap_shows_the_lp_won_and_the_new_rank(seeded_roster, channel
     )
     content = _play_ranked_game(monkeypatch, riot_client, channel, _shared_match())
     assert "+19 LP" in content and "GOLD II 64 LP" in content
-    assert "RANK UP" not in content and "PROMOTION" not in content
+    assert "RANK UP" not in content and "GRINDING EST RÉEL" not in content
     assert loops.rank_snapshots == {}
 
 
@@ -306,7 +306,7 @@ def test_a_division_promotion_gets_a_rank_up_message(seeded_roster, channel, mon
     )
     content = _play_ranked_game(monkeypatch, riot_client, channel, _shared_match())
     assert "+18 LP" in content and "RANK UP" in content
-    assert "IRON IV" in content and "IRON III" in content and "PROMOTION" not in content
+    assert "IRON IV" in content and "IRON III" in content and "GRINDING EST RÉEL" not in content
 
 
 def test_a_tier_promotion_gets_the_big_message(seeded_roster, channel, monkeypatch, riot_client):
@@ -315,7 +315,7 @@ def test_a_tier_promotion_gets_the_big_message(seeded_roster, channel, monkeypat
         {"tier": "PLATINUM", "division": "I", "lp": 95}, {"tier": "EMERALD", "division": "IV", "lp": 10},
     )
     content = _play_ranked_game(monkeypatch, riot_client, channel, _shared_match())
-    assert "+15 LP" in content and "PROMOTION" in content and "RANK UP" not in content
+    assert "+15 LP" in content and "GRINDING EST RÉEL" in content and "RANK UP" not in content
     assert "PLATINUM I" in content and "EMERALD IV" in content
 
 

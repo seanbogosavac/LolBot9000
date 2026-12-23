@@ -181,10 +181,7 @@ def generate_rank_message(player_info, before: RankEntry | None, after: RankEntr
     if new_index > old_index:
         old_label, new_label = _rank_label(before), _rank_label(after)
         if before["tier"] != after["tier"]:
-            line += (
-                f"\n🚨🔥🚨 **PROMOTION DE OUF !!!** {name} passe de **{old_label}** à **{new_label}** 🚨🔥🚨"
-                f"\n🎆 Un tout nouveau rang, {name} est une machine, tout le monde se met à genoux ! 🎆"
-            )
+            line += f"\n🚨🔥🚨 **LE GRINDING EST RÉEL** {name} passe de **{old_label}** à **{new_label}** 🚨🔥🚨"
         else:
             line += f"\n🎉 **RANK UP !** {name} passe de **{old_label}** à **{new_label}** 🎉"
     elif new_index < old_index:
